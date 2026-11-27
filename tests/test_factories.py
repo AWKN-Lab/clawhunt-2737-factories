@@ -380,3 +380,70 @@ def test_override_id_and_run_id_forbidden():
         f.build_company(0, run_id="run-forged")
     with pytest.raises(ValueError):
         f.build_employee("财务", id="forged-id")
+
+
+# -- M10：禁止 overrides 覆盖派生密码；账号运行隔离；独立测试凭据 --------
+
+def test_override_password_forbidden():
+    # M10：password 字段一律不得由 overrides 指定，尝试即报错——任意密码、
+    # 与派生值相同的密码、已禁用的固定密码，三种都不行。
+    f = DataFactory(seed=42)
+    derived = f.build_employee("财务")["password"]
+    with pytest.raises(ValueError):
+        f.build_employee("财务", password="Anything123!")
+    with pytest.raises(ValueError):
+        f.build_employee("财务", password=derived)
+    with pytest.raises(ValueError):
+        f.build_employee("财务", password=FORBIDDEN_FIXED_PASSWORD)
+    # password 字段禁令不分记录类型：非员工记录传 password 同样拒绝。
+    with pytest.raises(ValueError):
+        f.build_company(0, password="Anything123!")
+
+
+def test_override_account_forbidden():
+    # M10：account 字段同样不得由 overrides 指定，传入固定账号会破坏运行隔离。
+    f = DataFactory(seed=42)
+    with pytest.raises(ValueError):
+        f.build_employee("财务", account="emp_00")
+    with pytest.raises(ValueError):
+        f.build_company(0, account="emp_00")
+
+
+def test_employee_account_bound_to_run_id():
+    # M10：账号标识绑定 run_id，同一 run 内固定，换 run 即变，7 类账号互不相同。
+    a = DataFactory(seed=42, run_id="run-a")
+    b = DataFactory(seed=42, run_id="run-b")
+    c = DataFactory(seed=42, run_id="run-a")
+    assert a.build_employee("财务")["account"] != b.build_employee("财务")["account"]
+    assert a.build_employee("财务")["account"] == c.build_employee("财务")["account"]
+    assert "run-a" in a.build_employee("财务")["account"]
+    assert "run-b" in b.build_employee("财务")["account"]
+    accounts = [e["account"] for e in a.build_employees()]
+    assert len(set(accounts)) == 7
+
+
+def test_accounts_isolated_across_runs():
+    # M10：不同 run 的账号互不共享、互不覆盖——同一登录服务与同一接口桩里，
+    # 两个 run 各 7 个账号全部注册成功、全部登录成功，token 14 个全不同；
+    # 跨 run 的密码无法互相登录。
+    fa = DataFactory(seed=42, run_id="run-a")
+    fb = DataFactory(seed=42, run_id="run-b")
+    client, auth = FakeApiClient(), FakeAuthService()
+    tokens = []
+    rec_a = rec_b = None
+    for role in EMPLOYEE_ROLES:
+        ra = fa.create_employee(client, auth, role)
+        rb = fb.create_employee(client, auth, role)
+        tokens.append(fa.login_employee(auth, ra["account"], ra["password"]))
+        tokens.append(fb.login_employee(auth, rb["account"], rb["password"]))
+        if role == "财务":
+            rec_a, rec_b = ra, rb
+    assert len(set(tokens)) == 14
+    employees = client.list("employees")
+    assert len(employees) == 14
+    assert len({e["account"] for e in employees}) == 14
+    assert len({e["run_id"] for e in employees}) == 2
+    with pytest.raises(ValueError):
+        fb.login_employee(auth, rec_b["account"], rec_a["password"])
+    with pytest.raises(ValueError):
+        fa.login_employee(auth, rec_a["account"], rec_b["password"])

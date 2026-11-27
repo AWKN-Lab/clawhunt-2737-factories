@@ -10,8 +10,14 @@ FakeApiClient；真实交付时换成 S2-CRM / S2-IAM / S2-SPACE 的接口桩或
 占位），不含任何真实个人信息与企业信息；禁止对虚构号码做真实短信或电话触达
 （见 stubs.send_sms_or_call，调用即报错）。
 测试环境隔离：员工测试密码不使用固定值，按 run_id + seed + 账号派生，同一
-run_id 下确定、换 run_id 即变；记录 UUID 由 seed 与 run_id 共同绑定；overrides
-不得绕过虚构命名规则、不得改写 id 与 run_id，违规即抛错。
+run_id 下确定、换 run_id 即变，overrides 一律不得指定 password 字段（派生密码
+不可被覆盖，尝试即抛错）；员工账号标识绑定 run_id，不同 run 的账号互不共享、
+互不覆盖（同一登录服务里先后注册两个 run 的账号不会冲突，跨 run 的密码也无法
+互相登录）；记录 UUID 由 seed 与 run_id 共同绑定；overrides 不得绕过虚构命名
+规则、不得改写 id 与 run_id，违规即抛错。正式接入使用独立测试凭据：真实交付
+时按独立测试凭据接测试环境登录接口，每个运行（run）用各自的测试凭据，不共用
+固定账号密码；样品里的登录仍走 FakeAuthService 模拟登录，真实测试环境登录
+尚待验证。
 金额一律以「分」存整数。所有记录带 run_id 标签。
 """
 
@@ -79,20 +85,43 @@ def _derive_test_password(run_id: str, seed: int, account: str) -> str:
     """按 run_id + seed + 账号派生员工测试密码：同一 run_id 下确定，换 run_id 即变。
 
     不再使用任何固定测试密码；旧固定值见 FORBIDDEN_FIXED_PASSWORD，已禁用。
+    派生密码只由本函数生成，overrides 不得指定 password 字段（见 _apply_overrides）。
     """
     digest = hashlib.sha256(("%s:%s:%s" % (run_id, seed, account)).encode()).hexdigest()
     return "Test-%s!" % digest[:12]
 
 
+def _sanitize_run_id(run_id: str) -> str:
+    """把 run_id 清洗成账号可用片段：只保留字母、数字、下划线与连字符，其余字符换成连字符。"""
+    return "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "-" for ch in run_id)
+
+
+def _derive_account(run_id: str, role_index: int) -> str:
+    """按 run_id 派生员工账号标识：同一 run 内固定，换 run_id 即变。
+
+    不同 run 的账号互不共享、互不覆盖——同一登录服务里先后注册两个 run 的
+    7 类账号不会触发“账号已存在”，跨 run 的密码也无法互相登录。账号同样不
+    可由 overrides 指定（见 _apply_overrides），否则隔离会被绕过。
+    """
+    return "emp_%s_%02d" % (_sanitize_run_id(run_id), role_index)
+
+
 def _apply_overrides(rec: dict, overrides: dict, kind: str) -> dict:
     """应用 overrides 并做虚构命名与隔离校验，违规即抛错（不得绕过）。
 
-    禁止改写 id 与 run_id（身份与运行绑定字段）；企业名必须以「（虚构）」结尾，
-    联系人名必须以「测试」开头且手机号必须通过虚构校验，员工显示名必须以
-    「测试」开头且密码不得为已禁用的固定测试密码。
+    禁止改写 id 与 run_id（身份与运行绑定字段）；禁止指定 password 字段——派生
+    密码只由 _derive_test_password 按 run_id 生成，任何 overrides 传入的密码
+    （哪怕与派生值相同）一律拒绝；禁止指定 account 字段——账号标识绑定 run_id，
+    传入固定账号会破坏运行隔离。企业名必须以「（虚构）」结尾，联系人名必须以
+    「测试」开头且手机号必须通过虚构校验，员工显示名必须以「测试」开头且密码
+    不得为已禁用的固定测试密码。
     """
     if any(k in overrides for k in ("id", "run_id")):
         raise ValueError("overrides must not rewrite id or run_id")
+    if "password" in overrides:
+        raise ValueError("overrides must not specify password (derived per run_id)")
+    if "account" in overrides:
+        raise ValueError("overrides must not specify account (bound to run_id)")
     rec.update(overrides)
     if kind == "company" and not rec["name"].endswith("（虚构）"):
         raise ValueError("company name must end with fictional suffix")
@@ -158,7 +187,7 @@ class DataFactory:
     # -- 员工账号 ---------------------------------------------------------
     def build_employee(self, role: str, index: int = 0, **overrides) -> dict:
         role_index = EMPLOYEE_ROLES.index(role)
-        account = "emp_%02d" % role_index
+        account = _derive_account(self.run_id, role_index)
         rec = {
             "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-employee-%s-%s-%d" % (self.seed, self.run_id, role_index))),
             "org_id": "org-fictional-001",

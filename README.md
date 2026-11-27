@@ -9,8 +9,10 @@ ClawHunt #2737 样品仓（任务编码 S4-E2E-002）：会员空间平台 · �
 产业方向取自标签字典）；联系人（姓名形如「测试甲01」，手机号只用明确虚构的 100
 号段生成，禁止对虚构号码做真实短信或电话触达，含职务、是否决策人）；员工账号
 （招商顾问、运营主管、会所负责人、会员经理、前台、财务、管理员 7 类，测试密码
-按 run_id + seed + 账号派生，不用固定密码，记录 UUID 由 seed 与 run_id 共同绑定，
-overrides 不得绕过虚构命名规则、不得改写 id 与 run_id）；楼层与房源（独立办公室
+按 run_id + seed + 账号派生，不用固定密码，overrides 一律不得指定 password
+字段，账号标识绑定 run_id、不同 run 的账号互不共享互不覆盖，记录 UUID 由
+seed 与 run_id 共同绑定，overrides 不得绕过虚构命名规则、不得改写 id 与
+run_id）；楼层与房源（独立办公室
 含工位数、开放工位区含工位数、共享空间标记为不计出租率）；价格规则表样例
 （会籍档位 × 空间类型 × 租期 × 付款方式，金额以分为整数）。支持 count 批量参数
 与 overrides 覆盖（覆盖受校验约束，违规即抛错）；所有记录带 run_id 标签。
@@ -46,7 +48,8 @@ python3 -c "from e2e.factories.factories import DataFactory; open('evidence/samp
   S2-IAM（员工账号）、S2-SPACE（楼层、房源、价格规则）的接口桩或 mock。
 - 员工登录目前走内存替身 `FakeAuthService`，只做模拟登录、返回模拟 token
   （simulated-token- 开头），不是真实测试环境登录；真实测试环境登录尚待验证，
-  真实交付时换成测试环境登录接口，7 类员工各 1 个账号模拟登录成功的 pytest
+  真实交付时换成测试环境登录接口，正式接入使用独立测试凭据（每个运行用各自
+  的测试凭据，不共用固定账号密码），7 类员工各 1 个账号模拟登录成功的 pytest
   输出见 `evidence/pytest-20261128.log`。
 - 手机号只用明确虚构的 100 号段（100 不是可分配给个人用户的移动号段）；
   170 / 171 / 165 / 167 是实际运营号段，已禁用。`stubs.send_sms_or_call` 对
@@ -55,8 +58,8 @@ python3 -c "from e2e.factories.factories import DataFactory; open('evidence/samp
 
 ## 证据
 
-- `evidence/pytest-20261128.log`：pytest 输出（41 passed）。
-- `evidence/mutation-check-20261128.log`：变异自证输出（5 个变异全部被测试抓住）。
+- `evidence/pytest-20261128.log`：pytest 输出（45 passed）。
+- `evidence/mutation-check-20261128.log`：变异自证输出（7 个变异全部被测试抓住）。
 - `evidence/sample-companies-100.json`：同一 seed 生成的 100 家企业样例输出。
 - `evidence/selftest-setup-sh-20261128.log`：`bash setup.sh` 的输出（自测的输出文件，
   写入即改变自身哈希，故不列入 MANIFEST 清单）。

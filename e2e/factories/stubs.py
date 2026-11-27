@@ -3,7 +3,8 @@
 FakeApiClient：create_* 落库的内存目标，代替真实接口。
 FakeAuthService：员工账号登录的内存替身，只做模拟登录，返回模拟 token
 （simulated-token-<account>），不是真实测试环境登录；AC4 要求的真实测试
-环境登录尚待验证，真实交付时换成测试环境登录接口。
+环境登录尚待验证，真实交付时换成测试环境登录接口，正式接入使用独立测试
+凭据（每个运行用各自的测试凭据，不共用固定账号密码）。
 send_sms_or_call：禁止真实短信或电话触达的硬拦截——虚构号码绝不允许外发，
 任何调用都直接抛错；样品仓内不存在任何真实发短信或打电话的代码路径。
 """
@@ -43,6 +44,9 @@ class FakeAuthService:
     IS_SIMULATED = True
 
     def __init__(self) -> None:
+        # 账号标识绑定 run_id（见 factories._derive_account）：不同 run 的账号
+        # 互不相同，故同一服务里先后注册两个 run 的账号不会冲突；同一 run 内
+        # 重复注册同一账号仍抛错（register 见下）。
         self.accounts: dict[str, str] = {}
         self.environment = "simulated-test-only"
 
