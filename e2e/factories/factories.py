@@ -6,12 +6,18 @@ FakeApiClient；真实交付时换成 S2-CRM / S2-IAM / S2-SPACE 的接口桩或
 
 确定性：seed 可配置、默认固定 42；同一 seed 两次生成输出 JSON 完全一致。
 只用虚构测试数据：企业名一律以「（虚构）」结尾，联系人名一律以「测试」开头，
-手机号只用 170 / 171 / 165 / 167 虚拟运营商号段，不含任何真实个人信息与企业信息。
+手机号只用明确虚构的 100 号段（100 不是可分配给个人用户的移动号段，仅作虚构
+占位），不含任何真实个人信息与企业信息；禁止对虚构号码做真实短信或电话触达
+（见 stubs.send_sms_or_call，调用即报错）。
+测试环境隔离：员工测试密码不使用固定值，按 run_id + seed + 账号派生，同一
+run_id 下确定、换 run_id 即变；记录 UUID 由 seed 与 run_id 共同绑定；overrides
+不得绕过虚构命名规则、不得改写 id 与 run_id，违规即抛错。
 金额一律以「分」存整数。所有记录带 run_id 标签。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import uuid
@@ -29,8 +35,12 @@ INDUSTRY_LABELS = ["人工智能", "生物医药", "新材料", "高端制造", 
 CONTACT_POSITIONS = ["总经理", "招商总监", "行政主管", "财务负责人", "运营经理"]
 # 7 类员工账号（任务原文）。
 EMPLOYEE_ROLES = ["招商顾问", "运营主管", "会所负责人", "会员经理", "前台", "财务", "管理员"]
-# 虚构号段：只用虚拟运营商号段，不用真实号段。
-PHONE_PREFIXES = ["170", "171", "165", "167"]
+# 虚构号段：只用 100（不是可分配给个人用户的移动号段，仅作虚构占位）。
+# 170 / 171 / 165 / 167 是实际运营号段，不能保证号码未被真实用户使用，故禁用。
+PHONE_PREFIXES = ["100"]
+FICTIONAL_PHONE_PREFIX = "100"
+# 历史固定测试密码，已禁用：任何记录不得再使用该值。
+FORBIDDEN_FIXED_PASSWORD = "Test1234!"
 MEMBERSHIP_TIERS = ["基础会籍", "成长会籍", "尊享会籍"]
 SPACE_TYPES = ["独立办公室", "开放工位区", "共享空间"]
 TERM_MONTHS = [1, 3, 6, 12]
@@ -55,6 +65,50 @@ def _ts(index: int) -> str:
     return (BASE_TIME + timedelta(seconds=index)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def validate_fictional_phone(phone: str) -> bool:
+    """虚构手机号校验：11 位、以 100 开头、其余位全为数字。"""
+    return (
+        isinstance(phone, str)
+        and len(phone) == 11
+        and phone.startswith(FICTIONAL_PHONE_PREFIX)
+        and phone[3:].isdigit()
+    )
+
+
+def _derive_test_password(run_id: str, seed: int, account: str) -> str:
+    """按 run_id + seed + 账号派生员工测试密码：同一 run_id 下确定，换 run_id 即变。
+
+    不再使用任何固定测试密码；旧固定值见 FORBIDDEN_FIXED_PASSWORD，已禁用。
+    """
+    digest = hashlib.sha256(("%s:%s:%s" % (run_id, seed, account)).encode()).hexdigest()
+    return "Test-%s!" % digest[:12]
+
+
+def _apply_overrides(rec: dict, overrides: dict, kind: str) -> dict:
+    """应用 overrides 并做虚构命名与隔离校验，违规即抛错（不得绕过）。
+
+    禁止改写 id 与 run_id（身份与运行绑定字段）；企业名必须以「（虚构）」结尾，
+    联系人名必须以「测试」开头且手机号必须通过虚构校验，员工显示名必须以
+    「测试」开头且密码不得为已禁用的固定测试密码。
+    """
+    if any(k in overrides for k in ("id", "run_id")):
+        raise ValueError("overrides must not rewrite id or run_id")
+    rec.update(overrides)
+    if kind == "company" and not rec["name"].endswith("（虚构）"):
+        raise ValueError("company name must end with fictional suffix")
+    if kind == "contact":
+        if not rec["name"].startswith("测试"):
+            raise ValueError("contact name must start with test prefix")
+        if not validate_fictional_phone(rec["phone"]):
+            raise ValueError("contact phone must use fictional 100 prefix")
+    if kind == "employee":
+        if not rec["display_name"].startswith("测试"):
+            raise ValueError("employee display name must start with test prefix")
+        if rec["password"] == FORBIDDEN_FIXED_PASSWORD:
+            raise ValueError("fixed test password is forbidden")
+    return rec
+
+
 class DataFactory:
     """seed 固定的虚构数据工厂。"""
 
@@ -69,7 +123,7 @@ class DataFactory:
     def build_company(self, index: int, **overrides) -> dict:
         stem = STEMS[index % len(STEMS)]
         rec = {
-            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-company-%s-%d" % (self.seed, index))),
+            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-company-%s-%s-%d" % (self.seed, self.run_id, index))),
             "org_id": "org-fictional-001",
             "site_id": "site-fictional-001",
             "name": "示例%s%02d科技有限公司（虚构）" % (stem, index + 1),
@@ -79,8 +133,7 @@ class DataFactory:
             "run_id": self.run_id,
             "created_at": _ts(index),
         }
-        rec.update(overrides)
-        return rec
+        return _apply_overrides(rec, overrides, "company")
 
     def build_companies(self, count: int = 100) -> list[dict]:
         return [self.build_company(i) for i in range(count)]
@@ -89,7 +142,7 @@ class DataFactory:
     def build_contact(self, company: dict, index: int, **overrides) -> dict:
         stem = STEMS[index % len(STEMS)]
         rec = {
-            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-contact-%s-%s-%d" % (self.seed, company["id"], index))),
+            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-contact-%s-%s-%s-%d" % (self.seed, self.run_id, company["id"], index))),
             "company_id": company["id"],
             "org_id": company["org_id"],
             "site_id": company["site_id"],
@@ -100,25 +153,24 @@ class DataFactory:
             "run_id": self.run_id,
             "created_at": _ts(index),
         }
-        rec.update(overrides)
-        return rec
+        return _apply_overrides(rec, overrides, "contact")
 
     # -- 员工账号 ---------------------------------------------------------
     def build_employee(self, role: str, index: int = 0, **overrides) -> dict:
         role_index = EMPLOYEE_ROLES.index(role)
+        account = "emp_%02d" % role_index
         rec = {
-            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-employee-%s-%d" % (self.seed, role_index))),
+            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-employee-%s-%s-%d" % (self.seed, self.run_id, role_index))),
             "org_id": "org-fictional-001",
             "site_id": "site-fictional-001",
-            "account": "emp_%02d" % role_index,
+            "account": account,
             "display_name": "测试%s01" % role,
             "role": role,
-            "password": "Test1234!",
+            "password": _derive_test_password(self.run_id, self.seed, account),
             "run_id": self.run_id,
             "created_at": _ts(role_index),
         }
-        rec.update(overrides)
-        return rec
+        return _apply_overrides(rec, overrides, "employee")
 
     def build_employees(self) -> list[dict]:
         return [self.build_employee(role) for role in EMPLOYEE_ROLES]
@@ -137,7 +189,7 @@ class DataFactory:
         else:
             raise ValueError("unknown space type: %s" % space_type)
         rec = {
-            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-space-%s-%d-%s" % (self.seed, floor, space_type))),
+            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-space-%s-%s-%d-%s" % (self.seed, self.run_id, floor, space_type))),
             "org_id": "org-fictional-001",
             "site_id": "site-fictional-001",
             "floor": floor,
@@ -147,15 +199,14 @@ class DataFactory:
             "run_id": self.run_id,
             "created_at": _ts(index),
         }
-        rec.update(overrides)
-        return rec
+        return _apply_overrides(rec, overrides, "space")
 
     # -- 价格规则表样例 ---------------------------------------------------
     def build_pricing_rule(self, tier: str, space_type: str, term_months: int, payment: str, **overrides) -> dict:
         base = BASE_MONTHLY_CENTS[(tier, space_type)]
         amount_cents = base * term_months * PAYMENT_FACTOR[payment] // 100
         rec = {
-            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-price-%s-%s-%s-%d" % (tier, space_type, payment, term_months))),
+            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, "clawhunt-2737-price-%s-%s-%s-%s-%s-%d" % (self.seed, self.run_id, tier, space_type, payment, term_months))),
             "tier": tier,
             "space_type": space_type,
             "term_months": term_months,
@@ -163,8 +214,7 @@ class DataFactory:
             "amount_cents": amount_cents,
             "run_id": self.run_id,
         }
-        rec.update(overrides)
-        return rec
+        return _apply_overrides(rec, overrides, "pricing")
 
     def build_pricing_table(self) -> list[dict]:
         return [

@@ -3,10 +3,14 @@
 """变异自证：证明测试真能抓住回归，不是恒绿。
 
 A 相：原样跑 pytest 全过。
-B 相：依次注入 3 个变异（每次只改一处，跑完立即恢复并核对 SHA256）：
+B 相：依次注入 5 个变异（每次只改一处，跑完立即恢复并核对 SHA256）：
   M1 校验位恒返回 "0"，预期 test_uscc_known_vector_valid 失败；
   M2 企业名去掉「（虚构）」后缀，预期 test_company_names_end_with_fictional 失败；
-  M3 登录替身密码错误也放行，预期 test_login_wrong_password_fails 失败。
+  M3 登录替身密码错误也放行，预期 test_login_wrong_password_fails 失败；
+  M4 虚构号段 100 改成实际运营号段 170，预期
+      test_contact_phones_use_fictional_100_prefix 失败；
+  M5 overrides 改写 id / run_id 的拦截被拿掉，预期
+      test_override_id_and_run_id_forbidden 失败。
 任一相不符合预期即 exit 1；全部符合打印 MUTATION CHECK: PASS。
 用法：python3 scripts/mutation_check.py [pytest解释器]
 """
@@ -44,6 +48,20 @@ MUTANTS = [
         '        if self.accounts[account] != password:\n            raise ValueError("invalid password")',
         '        if self.accounts[account] != password:\n            pass  # MUTATED: wrong password still passes',
         ["tests/test_factories.py::test_login_wrong_password_fails"],
+    ),
+    (
+        "M4-fictional-prefix-to-real-segment",
+        FACTORIES,
+        'PHONE_PREFIXES = ["100"]',
+        'PHONE_PREFIXES = ["170"]  # MUTATED: fictional prefix replaced by real segment',
+        ["tests/test_factories.py::test_contact_phones_use_fictional_100_prefix"],
+    ),
+    (
+        "M5-override-id-guard-removed",
+        FACTORIES,
+        '    if any(k in overrides for k in ("id", "run_id")):\n        raise ValueError("overrides must not rewrite id or run_id")',
+        '    if any(k in overrides for k in ("id", "run_id")):\n        pass  # MUTATED: id/run_id override guard removed',
+        ["tests/test_factories.py::test_override_id_and_run_id_forbidden"],
     ),
 ]
 
@@ -96,7 +114,7 @@ def main() -> int:
         print("MUTATION CHECK: FAIL (C phase did not pass or file changed)")
         return 1
 
-    print("MUTATION CHECK: PASS (mutants caught %d/3)" % caught)
+    print("MUTATION CHECK: PASS (mutants caught %d/5)" % caught)
     return 0
 
 

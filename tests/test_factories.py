@@ -6,8 +6,9 @@
   AC2 生成的统一社会信用代码 100% 通过校验位检查；
   AC3 企业名以「（虚构）」结尾、联系人名以「测试」开头；
   AC4 7 类员工各生成 1 个账号并成功登录测试环境（样品里登录走内存替身
-      FakeAuthService，真实交付时换成测试环境登录接口；pytest 输出附在
-      evidence/pytest-20261127.log）。
+      FakeAuthService，只做模拟登录、返回模拟 token；真实测试环境登录
+      尚待验证，真实交付时换成测试环境登录接口；pytest 输出附在
+      evidence/pytest-20261128.log）。
 """
 
 from __future__ import annotations
@@ -19,14 +20,16 @@ import pytest
 from e2e.factories.credit import CHARSET, WEIGHTS, compute_check_digit, validate_uscc
 from e2e.factories.factories import (
     EMPLOYEE_ROLES,
+    FORBIDDEN_FIXED_PASSWORD,
     MEMBERSHIP_TIERS,
     PAYMENT_METHODS,
     PHONE_PREFIXES,
     SPACE_TYPES,
     TERM_MONTHS,
     DataFactory,
+    validate_fictional_phone,
 )
-from e2e.factories.stubs import FakeApiClient, FakeAuthService
+from e2e.factories.stubs import FakeApiClient, FakeAuthService, send_sms_or_call
 
 
 def _independent_validate(code: str) -> bool:
@@ -178,10 +181,21 @@ def test_seven_employees_login_ok():
     for role in EMPLOYEE_ROLES:
         rec = f.create_employee(client, auth, role)
         token = f.login_employee(auth, rec["account"], rec["password"])
-        assert token.startswith("token-")
+        assert token.startswith("simulated-token-")
         tokens.append(token)
     assert len(set(tokens)) == 7
     assert len(client.list("employees")) == 7
+
+
+def test_login_token_is_simulated():
+    # M1：样品登录是模拟登录，返回模拟 token，不是真实测试环境登录。
+    assert FakeAuthService.IS_SIMULATED is True
+    auth = FakeAuthService()
+    assert auth.environment == "simulated-test-only"
+    auth.register("emp_00", "Test-abcdef123456!")
+    token = auth.login("emp_00", "Test-abcdef123456!")
+    assert token == "simulated-token-emp_00"
+    assert not token.startswith("token-emp_")
 
 
 def test_login_wrong_password_fails():
@@ -196,7 +210,34 @@ def test_login_wrong_password_fails():
 def test_login_unknown_account_fails():
     auth = FakeAuthService()
     with pytest.raises(ValueError):
-        auth.login("emp_99", "Test1234!")
+        auth.login("emp_99", "WrongPassword!")
+
+
+# -- M2：虚构 100 号段 + 禁止真实触达 ----------------------------------------
+
+def test_contact_phones_use_fictional_100_prefix():
+    f = DataFactory(seed=42)
+    company = f.build_company(0)
+    phones = [f.build_contact(company, j)["phone"] for j in range(50)]
+    assert all(validate_fictional_phone(p) for p in phones)
+    assert all(p.startswith("100") for p in phones)
+    assert all(p[:3] not in ("170", "171", "165", "167") for p in phones)
+
+
+def test_fictional_phone_validator_rejects_real_segments():
+    assert validate_fictional_phone("10012345678") is True
+    for prefix in ("170", "171", "165", "167", "138", "139"):
+        assert validate_fictional_phone(prefix + "12345678") is False
+    assert validate_fictional_phone("1001234567") is False
+    assert validate_fictional_phone("1001234567a") is False
+
+
+def test_real_contact_is_forbidden():
+    # M2：禁止真实短信或电话触达，任何调用都直接抛错。
+    with pytest.raises(RuntimeError):
+        send_sms_or_call("10012345678", "hello")
+    with pytest.raises(RuntimeError):
+        send_sms_or_call("17012345678", "hello")
 
 
 # -- 楼层与房源 -------------------------------------------------------------
@@ -273,3 +314,69 @@ def test_overrides_applied():
     assert c["industry"] == "人工智能"
     c2 = f.build_contact(f.build_company(0), 0, position="总经理")
     assert c2["position"] == "总经理"
+
+
+# -- M3：测试环境隔离与数据校验 ---------------------------------------------
+
+def test_employee_password_differs_across_run_id():
+    # M3：员工测试密码按 run_id 派生，同一 run_id 下确定，换 run_id 即变。
+    a = DataFactory(seed=42, run_id="run-a").build_employee("财务")
+    b = DataFactory(seed=42, run_id="run-b").build_employee("财务")
+    c = DataFactory(seed=42, run_id="run-a").build_employee("财务")
+    assert a["password"] != b["password"]
+    assert a["password"] == c["password"]
+    assert a["password"] != FORBIDDEN_FIXED_PASSWORD
+
+
+def test_fixed_password_is_rejected():
+    # M3：旧固定测试密码已禁用，登录用它必然失败，建账号时传它直接抛错。
+    f = DataFactory(seed=42)
+    auth = FakeAuthService()
+    rec = f.build_employee("财务")
+    auth.register(rec["account"], rec["password"])
+    with pytest.raises(ValueError):
+        auth.login(rec["account"], FORBIDDEN_FIXED_PASSWORD)
+    with pytest.raises(ValueError):
+        f.build_employee("财务", password=FORBIDDEN_FIXED_PASSWORD)
+
+
+def test_uuid_bound_to_run_id():
+    # M3：记录 UUID 由 seed 与 run_id 共同绑定，换 run_id 则 UUID 变。
+    a = DataFactory(seed=42, run_id="run-a")
+    b = DataFactory(seed=42, run_id="run-b")
+    c = DataFactory(seed=42, run_id="run-a")
+    assert a.build_company(0)["id"] != b.build_company(0)["id"]
+    assert a.build_company(0)["id"] == c.build_company(0)["id"]
+    assert a.build_employee("财务")["id"] != b.build_employee("财务")["id"]
+    assert a.build_employee("财务")["id"] == c.build_employee("财务")["id"]
+    assert a.build_company(0)["run_id"] == "run-a"
+    assert b.build_company(0)["run_id"] == "run-b"
+
+
+def test_override_bad_company_name_rejected():
+    f = DataFactory(seed=42)
+    with pytest.raises(ValueError):
+        f.build_company(0, name="示例甲01科技有限公司")
+    with pytest.raises(ValueError):
+        f.build_company(0, name="真实公司名称")
+
+
+def test_override_bad_contact_name_or_phone_rejected():
+    f = DataFactory(seed=42)
+    company = f.build_company(0)
+    with pytest.raises(ValueError):
+        f.build_contact(company, 0, name="张三")
+    with pytest.raises(ValueError):
+        f.build_contact(company, 0, phone="17012345678")
+    with pytest.raises(ValueError):
+        f.build_contact(company, 0, phone="13812345678")
+
+
+def test_override_id_and_run_id_forbidden():
+    f = DataFactory(seed=42)
+    with pytest.raises(ValueError):
+        f.build_company(0, id="forged-id")
+    with pytest.raises(ValueError):
+        f.build_company(0, run_id="run-forged")
+    with pytest.raises(ValueError):
+        f.build_employee("财务", id="forged-id")
