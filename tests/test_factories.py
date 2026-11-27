@@ -27,6 +27,8 @@ from e2e.factories.factories import (
     SPACE_TYPES,
     TERM_MONTHS,
     DataFactory,
+    _run_id_hash,
+    _sanitize_run_id,
     validate_fictional_phone,
 )
 from e2e.factories.stubs import FakeApiClient, FakeAuthService, send_sms_or_call
@@ -443,6 +445,46 @@ def test_accounts_isolated_across_runs():
     assert len(employees) == 14
     assert len({e["account"] for e in employees}) == 14
     assert len({e["run_id"] for e in employees}) == 2
+    with pytest.raises(ValueError):
+        fb.login_employee(auth, rec_b["account"], rec_a["password"])
+    with pytest.raises(ValueError):
+        fa.login_employee(auth, rec_a["account"], rec_b["password"])
+
+
+# -- M14：原始 run_id 哈希防清洗碰撞 ----------------------------------------
+
+def test_sanitized_run_ids_do_not_collide():
+    # M14 反例：run/a 与 run-a 清洗后相同，但原始 run_id 不同，账号必须不同、
+    # 密码必须不同；只用清洗片段的旧格式会在此反例上派生同一账号。
+    assert _sanitize_run_id("run/a") == _sanitize_run_id("run-a") == "run-a"
+    assert _run_id_hash("run/a") != _run_id_hash("run-a")
+    fa = DataFactory(seed=42, run_id="run/a")
+    fb = DataFactory(seed=42, run_id="run-a")
+    for role in EMPLOYEE_ROLES:
+        ra, rb = fa.build_employee(role), fb.build_employee(role)
+        assert ra["account"] != rb["account"]
+        assert ra["password"] != rb["password"]
+        assert "run-a" in ra["account"] and "run-a" in rb["account"]
+    assert len({e["account"] for e in fa.build_employees()} | {e["account"] for e in fb.build_employees()}) == 14
+
+
+def test_colliding_sanitized_run_ids_isolated():
+    # M14 反例：清洗后相同的两个 run，在同一登录服务里各 7 个账号全部注册成功、
+    # 全部登录成功，token 14 个全不同；跨 run 的密码无法互相登录。
+    fa = DataFactory(seed=42, run_id="run/a")
+    fb = DataFactory(seed=42, run_id="run-a")
+    client, auth = FakeApiClient(), FakeAuthService()
+    tokens = []
+    rec_a = rec_b = None
+    for role in EMPLOYEE_ROLES:
+        ra = fa.create_employee(client, auth, role)
+        rb = fb.create_employee(client, auth, role)
+        tokens.append(fa.login_employee(auth, ra["account"], ra["password"]))
+        tokens.append(fb.login_employee(auth, rb["account"], rb["password"]))
+        if role == "财务":
+            rec_a, rec_b = ra, rb
+    assert len(set(tokens)) == 14
+    assert len({e["account"] for e in client.list("employees")}) == 14
     with pytest.raises(ValueError):
         fb.login_employee(auth, rec_b["account"], rec_a["password"])
     with pytest.raises(ValueError):

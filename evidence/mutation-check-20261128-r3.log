@@ -1,0 +1,11 @@
+A-phase: 47 passed in 0.40s
+M1-check-digit-always-zero: returncode=1 restored_sha_ok=True
+M2-drop-fictional-suffix: returncode=1 restored_sha_ok=True
+M3-login-always-ok: returncode=1 restored_sha_ok=True
+M4-fictional-prefix-to-real-segment: returncode=1 restored_sha_ok=True
+M5-override-id-guard-removed: returncode=1 restored_sha_ok=True
+M6-override-password-guard-removed: returncode=1 restored_sha_ok=True
+M7-account-unbound-from-run-id: returncode=1 restored_sha_ok=True
+M8-run-id-hash-removed: returncode=1 restored_sha_ok=True
+C-phase: 47 passed in 0.76s
+MUTATION CHECK: PASS (mutants caught 8/8)

@@ -13,8 +13,10 @@ FakeApiClient；真实交付时换成 S2-CRM / S2-IAM / S2-SPACE 的接口桩或
 run_id 下确定、换 run_id 即变，overrides 一律不得指定 password 字段（派生密码
 不可被覆盖，尝试即抛错）；员工账号标识绑定 run_id，不同 run 的账号互不共享、
 互不覆盖（同一登录服务里先后注册两个 run 的账号不会冲突，跨 run 的密码也无法
-互相登录）；记录 UUID 由 seed 与 run_id 共同绑定；overrides 不得绕过虚构命名
-规则、不得改写 id 与 run_id，违规即抛错。正式接入使用独立测试凭据：真实交付
+互相登录）；账号派生在清洗片段后追加原始 run_id 的 sha256 前 8 位，清洗后相同
+的不同原始 run_id（如 run/a 与 run-a）仍派生不同账号；记录 UUID 由 seed 与
+run_id 共同绑定；overrides 不得绕过虚构命名规则、不得改写 id 与 run_id，违规
+即抛错。正式接入使用独立测试凭据：真实交付
 时按独立测试凭据接测试环境登录接口，每个运行（run）用各自的测试凭据，不共用
 固定账号密码；样品里的登录仍走 FakeAuthService 模拟登录，真实测试环境登录
 尚待验证。
@@ -96,14 +98,21 @@ def _sanitize_run_id(run_id: str) -> str:
     return "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "-" for ch in run_id)
 
 
+def _run_id_hash(run_id: str) -> str:
+    """原始 run_id 的 sha256 前 8 位（十六进制小写）：同一原始 run_id 下确定，
+    不同原始 run_id 下不同。只取原始值做哈希，清洗不影响它。"""
+    return hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
+
+
 def _derive_account(run_id: str, role_index: int) -> str:
     """按 run_id 派生员工账号标识：同一 run 内固定，换 run_id 即变。
 
-    不同 run 的账号互不共享、互不覆盖——同一登录服务里先后注册两个 run 的
-    7 类账号不会触发“账号已存在”，跨 run 的密码也无法互相登录。账号同样不
+    格式 emp_<清洗片段>_<原始哈希前8位>_<序号>。只用清洗片段会碰撞：
+    run/a 与 run-a 清洗后同为 run-a，旧格式会派生同一账号；追加原始 run_id
+    的哈希后，两者的账号仍不同，密码（由账号派生）也不同。账号同样不
     可由 overrides 指定（见 _apply_overrides），否则隔离会被绕过。
     """
-    return "emp_%s_%02d" % (_sanitize_run_id(run_id), role_index)
+    return "emp_%s_%s_%02d" % (_sanitize_run_id(run_id), _run_id_hash(run_id), role_index)
 
 
 def _apply_overrides(rec: dict, overrides: dict, kind: str) -> dict:

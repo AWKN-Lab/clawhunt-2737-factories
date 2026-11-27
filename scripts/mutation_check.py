@@ -3,7 +3,7 @@
 """变异自证：证明测试真能抓住回归，不是恒绿。
 
 A 相：原样跑 pytest 全过。
-B 相：依次注入 7 个变异（每次只改一处，跑完立即恢复并核对 SHA256）：
+B 相：依次注入 8 个变异（每次只改一处，跑完立即恢复并核对 SHA256）：
   M1 校验位恒返回 "0"，预期 test_uscc_known_vector_valid 失败；
   M2 企业名去掉「（虚构）」后缀，预期 test_company_names_end_with_fictional 失败；
   M3 登录替身密码错误也放行，预期 test_login_wrong_password_fails 失败；
@@ -14,7 +14,9 @@ B 相：依次注入 7 个变异（每次只改一处，跑完立即恢复并核
   M6 overrides 指定 password 的拦截被拿掉，预期
       test_override_password_forbidden 失败；
   M7 员工账号改回固定值（不再绑定 run_id），预期
-      test_employee_account_bound_to_run_id 失败。
+      test_employee_account_bound_to_run_id 失败；
+  M8 账号派生拿掉原始 run_id 哈希（只剩清洗片段），预期
+      test_sanitized_run_ids_do_not_collide 失败。
 任一相不符合预期即 exit 1；全部符合打印 MUTATION CHECK: PASS。
 用法：python3 scripts/mutation_check.py [pytest解释器]
 """
@@ -81,6 +83,13 @@ MUTANTS = [
         '        account = "emp_%02d" % role_index  # MUTATED: account no longer bound to run_id',
         ["tests/test_factories.py::test_employee_account_bound_to_run_id"],
     ),
+    (
+        "M8-run-id-hash-removed",
+        FACTORIES,
+        '    return "emp_%s_%s_%02d" % (_sanitize_run_id(run_id), _run_id_hash(run_id), role_index)',
+        '    return "emp_%s_%02d" % (_sanitize_run_id(run_id), role_index)  # MUTATED: raw run_id hash removed',
+        ["tests/test_factories.py::test_sanitized_run_ids_do_not_collide"],
+    ),
 ]
 
 
@@ -132,7 +141,7 @@ def main() -> int:
         print("MUTATION CHECK: FAIL (C phase did not pass or file changed)")
         return 1
 
-    print("MUTATION CHECK: PASS (mutants caught %d/7)" % caught)
+    print("MUTATION CHECK: PASS (mutants caught %d/8)" % caught)
     return 0
 
 
