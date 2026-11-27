@@ -1,0 +1,275 @@
+# -*- coding: utf-8 -*-
+"""虚构测试数据工厂测试（ClawHunt #2737，S4-E2E-002）。
+
+覆盖 4 条平台验收标准：
+  AC1 同一 seed 两次生成 100 家企业，输出 JSON 的 diff 为空；
+  AC2 生成的统一社会信用代码 100% 通过校验位检查；
+  AC3 企业名以「（虚构）」结尾、联系人名以「测试」开头；
+  AC4 7 类员工各生成 1 个账号并成功登录测试环境（样品里登录走内存替身
+      FakeAuthService，真实交付时换成测试环境登录接口；pytest 输出附在
+      evidence/pytest-20261127.log）。
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from e2e.factories.credit import CHARSET, WEIGHTS, compute_check_digit, validate_uscc
+from e2e.factories.factories import (
+    EMPLOYEE_ROLES,
+    MEMBERSHIP_TIERS,
+    PAYMENT_METHODS,
+    PHONE_PREFIXES,
+    SPACE_TYPES,
+    TERM_MONTHS,
+    DataFactory,
+)
+from e2e.factories.stubs import FakeApiClient, FakeAuthService
+
+
+def _independent_validate(code: str) -> bool:
+    """测试内独立重算校验位（不调被测的 validate_uscc，只复用公开的字符集与权重表）。"""
+    if len(code) != 18 or any(ch not in CHARSET for ch in code):
+        return False
+    total = sum(CHARSET.index(ch) * w for ch, w in zip(code[:17], WEIGHTS))
+    c = 31 - (total % 31)
+    if c == 31:
+        c = 0
+    return CHARSET[c] == code[17]
+
+
+# -- AC1：同一 seed 两次生成，输出 JSON 的 diff 为空 -------------------------
+
+def test_same_seed_twice_identical_json():
+    a = DataFactory(seed=42).dump_companies_json(100)
+    b = DataFactory(seed=42).dump_companies_json(100)
+    assert a == b
+
+
+def test_same_seed_twice_identical_records():
+    a = DataFactory(seed=42).build_companies(100)
+    b = DataFactory(seed=42).build_companies(100)
+    assert a == b
+
+
+def test_different_seed_differs():
+    a = DataFactory(seed=42).dump_companies_json(100)
+    b = DataFactory(seed=43).dump_companies_json(100)
+    assert a != b
+
+
+def test_sample_json_file_matches_regeneration():
+    from pathlib import Path
+
+    sample = Path(__file__).resolve().parent.parent / "evidence" / "sample-companies-100.json"
+    assert sample.is_file()
+    assert json.loads(sample.read_text(encoding="utf-8")) == json.loads(DataFactory(seed=42).dump_companies_json(100))
+
+
+# -- AC2：统一社会信用代码 100% 通过校验位检查 ------------------------------
+
+def test_uscc_known_vector_valid():
+    # GB 32100 标准示例码，真值锚点。
+    assert validate_uscc("91350100M000100Y43") is True
+    assert _independent_validate("91350100M000100Y43") is True
+
+
+def test_uscc_known_vector_tampered_invalid():
+    assert validate_uscc("91350100M000100Y44") is False
+    assert _independent_validate("91350100M000100Y44") is False
+
+
+def test_uscc_wrong_length_invalid():
+    assert validate_uscc("91350100M000100Y4") is False
+    assert validate_uscc("") is False
+
+
+def test_uscc_all_100_pass_checksum():
+    companies = DataFactory(seed=42).build_companies(100)
+    assert len(companies) == 100
+    failed = [c["uscc"] for c in companies if not validate_uscc(c["uscc"])]
+    assert failed == []
+    failed2 = [c["uscc"] for c in companies if not _independent_validate(c["uscc"])]
+    assert failed2 == []
+
+
+def test_uscc_check_digit_formula_spot():
+    # 17 位本体 + 算出的校验位，拼起来必须通过校验。
+    body = "91350100M000100Y4"
+    assert validate_uscc(body + compute_check_digit(body)) is True
+
+
+# -- AC3：命名规则 ----------------------------------------------------------
+
+def test_company_names_end_with_fictional():
+    companies = DataFactory(seed=42).build_companies(100)
+    bad = [c["name"] for c in companies if not c["name"].endswith("（虚构）")]
+    assert bad == []
+
+
+def test_company_names_unique():
+    companies = DataFactory(seed=42).build_companies(100)
+    names = [c["name"] for c in companies]
+    assert len(set(names)) == 100
+
+
+def test_uscc_unique():
+    companies = DataFactory(seed=42).build_companies(100)
+    codes = [c["uscc"] for c in companies]
+    assert len(set(codes)) == 100
+
+
+def test_contact_names_start_with_test():
+    f = DataFactory(seed=42)
+    companies = f.build_companies(10)
+    contacts = [f.build_contact(c, j) for c in companies for j in range(3)]
+    assert len(contacts) == 30
+    bad = [c["name"] for c in contacts if not c["name"].startswith("测试")]
+    assert bad == []
+
+
+def test_contact_phones_fictional_segments():
+    f = DataFactory(seed=42)
+    company = f.build_company(0)
+    phones = [f.build_contact(company, j)["phone"] for j in range(50)]
+    assert all(len(p) == 11 and p[:3] in PHONE_PREFIXES for p in phones)
+
+
+def test_contact_has_position_and_decision_flag():
+    f = DataFactory(seed=42)
+    company = f.build_company(0)
+    c = f.build_contact(company, 0)
+    assert c["position"]
+    assert isinstance(c["is_decision_maker"], bool)
+    assert c["company_id"] == company["id"]
+
+
+def test_company_industry_from_label_dict():
+    from e2e.factories.factories import INDUSTRY_LABELS
+
+    companies = DataFactory(seed=42).build_companies(100)
+    assert all(c["industry"] in INDUSTRY_LABELS for c in companies)
+
+
+def test_all_records_carry_run_id():
+    f = DataFactory(seed=42, run_id="run-test-001")
+    companies = f.build_companies(5)
+    assert all(c["run_id"] == "run-test-001" for c in companies)
+    contacts = [f.build_contact(c, 0) for c in companies]
+    assert all(c["run_id"] == "run-test-001" for c in contacts)
+    assert all(e["run_id"] == "run-test-001" for e in f.build_employees())
+
+
+# -- AC4：7 类员工各 1 个账号并成功登录 --------------------------------------
+
+def test_seven_employee_roles():
+    assert EMPLOYEE_ROLES == ["招商顾问", "运营主管", "会所负责人", "会员经理", "前台", "财务", "管理员"]
+    employees = DataFactory(seed=42).build_employees()
+    assert len(employees) == 7
+    assert [e["role"] for e in employees] == EMPLOYEE_ROLES
+
+
+def test_seven_employees_login_ok():
+    f = DataFactory(seed=42)
+    client, auth = FakeApiClient(), FakeAuthService()
+    tokens = []
+    for role in EMPLOYEE_ROLES:
+        rec = f.create_employee(client, auth, role)
+        token = f.login_employee(auth, rec["account"], rec["password"])
+        assert token.startswith("token-")
+        tokens.append(token)
+    assert len(set(tokens)) == 7
+    assert len(client.list("employees")) == 7
+
+
+def test_login_wrong_password_fails():
+    f = DataFactory(seed=42)
+    auth = FakeAuthService()
+    rec = f.build_employee("财务")
+    auth.register(rec["account"], rec["password"])
+    with pytest.raises(ValueError):
+        auth.login(rec["account"], "WrongPassword!")
+
+
+def test_login_unknown_account_fails():
+    auth = FakeAuthService()
+    with pytest.raises(ValueError):
+        auth.login("emp_99", "Test1234!")
+
+
+# -- 楼层与房源 -------------------------------------------------------------
+
+def test_office_has_seats():
+    f = DataFactory(seed=42)
+    space = f.build_space(floor=3, space_type="独立办公室")
+    assert space["seats"] > 0
+    assert space["counts_toward_occupancy"] is True
+
+
+def test_open_area_has_seats():
+    f = DataFactory(seed=42)
+    space = f.build_space(floor=2, space_type="开放工位区")
+    assert space["seats"] > 0
+    assert space["counts_toward_occupancy"] is True
+
+
+def test_shared_space_not_counted_toward_occupancy():
+    f = DataFactory(seed=42)
+    space = f.build_space(floor=1, space_type="共享空间")
+    assert space["seats"] == 0
+    assert space["counts_toward_occupancy"] is False
+
+
+def test_unknown_space_type_rejected():
+    f = DataFactory(seed=42)
+    with pytest.raises(ValueError):
+        f.build_space(floor=1, space_type="空中花园")
+
+
+# -- 价格规则表 -------------------------------------------------------------
+
+def test_pricing_table_full_combination():
+    f = DataFactory(seed=42)
+    table = f.build_pricing_table()
+    assert len(table) == len(MEMBERSHIP_TIERS) * len(SPACE_TYPES) * len(TERM_MONTHS) * len(PAYMENT_METHODS)
+    assert len(table) == 144
+
+
+def test_pricing_amounts_in_cents_int():
+    f = DataFactory(seed=42)
+    table = f.build_pricing_table()
+    assert all(isinstance(r["amount_cents"], int) and r["amount_cents"] > 0 for r in table)
+
+
+def test_pricing_longer_payment_cheaper_per_month():
+    f = DataFactory(seed=42)
+    monthly = f.build_pricing_rule("基础会籍", "独立办公室", 12, "月付")["amount_cents"] // 12
+    yearly = f.build_pricing_rule("基础会籍", "独立办公室", 12, "年付")["amount_cents"] // 12
+    assert yearly < monthly
+
+
+# -- build_* 与 create_*、count、overrides ----------------------------------
+
+def test_build_does_not_persist_create_does():
+    f = DataFactory(seed=42)
+    client = FakeApiClient()
+    f.build_company(0)
+    assert client.list("companies") == []
+    f.create_company(client, 0)
+    assert len(client.list("companies")) == 1
+
+
+def test_count_batch_param():
+    f = DataFactory(seed=42)
+    assert len(f.build_companies(5)) == 5
+    assert len(f.build_companies(0)) == 0
+
+
+def test_overrides_applied():
+    f = DataFactory(seed=42)
+    c = f.build_company(0, industry="人工智能", name="示例甲01科技有限公司（虚构）")
+    assert c["industry"] == "人工智能"
+    c2 = f.build_contact(f.build_company(0), 0, position="总经理")
+    assert c2["position"] == "总经理"

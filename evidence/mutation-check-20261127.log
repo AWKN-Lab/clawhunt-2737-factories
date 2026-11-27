@@ -1,0 +1,6 @@
+A-phase: 31 passed in 0.59s
+M1-check-digit-always-zero: returncode=1 restored_sha_ok=True
+M2-drop-fictional-suffix: returncode=1 restored_sha_ok=True
+M3-login-always-ok: returncode=1 restored_sha_ok=True
+C-phase: 31 passed in 0.36s
+MUTATION CHECK: PASS (mutants caught 3/3)
